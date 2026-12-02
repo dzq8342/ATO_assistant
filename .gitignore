@@ -70,6 +70,9 @@
 !/assets/exploration-pursuit.js
 !/assets/exploration-card-resources.js
 !/assets/exploration-card-tags.js
+!/assets/exploration-card-translations-data.js
+!/assets/exploration-card-translations.js
+!/assets/exploration-card-translations.css
 !/assets/page-focus-router.js
 # 私人版：主控台卡图与剧情书官方扫描图共用的原图查看器，随源码发布
 !/assets/image-viewer.js

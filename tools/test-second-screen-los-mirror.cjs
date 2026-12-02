@@ -338,6 +338,7 @@ const timers = [];
 global.document = {
   createElement: (tag) => new FakeElement(tag),
   querySelector: (sel) => ssEl[sel] || new FakeElement("div"),
+  addEventListener: () => {},
   baseURI: "http://localhost/ss/index.html",
 };
 global.window = {
