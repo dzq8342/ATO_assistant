@@ -966,6 +966,14 @@ public final class MainActivity extends Activity {
       }
     }
 
+    @android.webkit.JavascriptInterface public void exportLoadoutPng(String filename, String base64) {
+      try {
+        showFileExport(LocalExportFile.loadoutPng(filename, base64), owner);
+      } catch (Exception error) {
+        notifyExportResult(owner, errorResult(error.getMessage() == null ? error.toString() : error.getMessage()));
+      }
+    }
+
     @android.webkit.JavascriptInterface public boolean exportDailyBackups() {
       return beginDailyBackups("export", owner);
     }

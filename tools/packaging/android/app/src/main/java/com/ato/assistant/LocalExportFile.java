@@ -3,6 +3,7 @@ package com.ato.assistant;
 import android.util.Base64;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /** Bytes and MIME type passed to Android's document picker. */
@@ -28,6 +29,15 @@ final class LocalExportFile {
     byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
     if (bytes.length < 4 || bytes[0] != 'P' || bytes[1] != 'K') throw new IllegalArgumentException("简报 ZIP 内容无效。");
     return new LocalExportFile(filename, "application/zip", bytes);
+  }
+
+  static LocalExportFile loadoutPng(String filename, String base64) {
+    if (base64 == null || base64.isEmpty()) throw new IllegalArgumentException("配装图片为空。");
+    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+    if (bytes.length < 8 || ByteBuffer.wrap(bytes).getLong() != 0x89504e470d0a1a0aL) {
+      throw new IllegalArgumentException("配装 PNG 内容无效。");
+    }
+    return new LocalExportFile(filename, "image/png", bytes);
   }
 
   void writeTo(OutputStream output) throws IOException {

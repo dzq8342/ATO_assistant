@@ -340,3 +340,72 @@ test('compound C1 glyph changes and dynamic Dog Days plans apply and undo the ac
   resolved.record.strangers = '5';
   assert.equal(rules.revert(resolved.record, resolved.changes).strangers, '9', 'undo preserves a later +2 edit');
 });
+
+test('exploration follow-up links open precise story entries only while the event is pending', () => {
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const story = fs.readFileSync(path.join(root, 'story/assets/app.js'), 'utf8');
+  const fn = (source, name) => {
+    const match = source.match(new RegExp('^( +)function ' + name + '\\([^]*?^\\1}', 'm'));
+    assert.ok(match, name);
+    return match[0];
+  };
+  let cycle;
+  const ctx = vm.createContext({
+    URLSearchParams, location: { search: '' }, window: {},
+    currentCycleConfig: () => ({ storyBook: cycle }),
+    document: { createElement: () => ({}) },
+  });
+  for (const file of ['assets/exploration-card-resources.js', 'story/storybook-placeholder.js']) {
+    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), ctx);
+  }
+  vm.runInContext([
+    html.match(/    const EXPLORATION_STORY_LINKS = \{[^]*?^    \};/m)[0],
+    ...['explorationStoryLink', 'getStoryHref', 'explorationHasRecordOperation'].map(name => fn(html, name)),
+    fn(story, 'entryFromDeepLink'),
+  ].join('\n'), ctx);
+
+  const cases = [
+    ['c1:6437', { strangers: 2 }, [], 'c1-3-19', '0014'],
+    ['c3:13541', { paradox: 2, fate: 5 }, ['sunheirs'], 'c3-10-6', 'tomorrow-s-edge'],
+    ['c4:9334', { babelianDebt: 2 }, [], 'c4-10-7', '短缺-shortages'],
+    ['c5:10314', { paranoia: 2 }, [], 'c5-supplement-裂痕-fractures', '裂痕-fractures'],
+  ];
+  for (const [id, stats, mapFactions, key, entryId] of cases) {
+    cycle = id.split(':')[0];
+    const card = ctx.window.ATO_EXPLORATION_CARD_RESOURCES.cards[id];
+    const condition = { stats, mapKnown: true, mapFactions, cycleId: cycle, conditionRules };
+    const item = conditionRules.simpleConditionalEffects(card, condition)[0];
+    const effectState = { manual: {}, skipped: {}, applied: {}, choices: {} };
+    assert.equal(ctx.explorationStoryLink(card, item, effectState), null, 'apply the base effect first');
+    effectState.applied[item.id] = {};
+    const link = ctx.explorationStoryLink(card, item, effectState);
+    assert.ok(link, id);
+    const url = new URL(link.href, 'http://example.test/');
+    assert.equal(url.pathname, '/story/index.html');
+    assert.equal(url.searchParams.get('book'), cycle);
+    assert.equal(url.searchParams.get('key'), key);
+    const book = ctx.window.STORYBOOK_DATA.books.find(book => book.id === cycle);
+    assert.equal(ctx.entryFromDeepLink(book, { entryKey: url.searchParams.get('key') }).id, entryId);
+
+    assert.equal(ctx.explorationStoryLink(card, { ...item, remainder: 'No story this time' }, effectState), null);
+    assert.equal(ctx.explorationStoryLink(card, { ...item, conditionState: null }, effectState), null);
+    effectState.skipped[item.id] = true;
+    assert.equal(ctx.explorationStoryLink(card, item, effectState), null);
+    delete effectState.skipped[item.id];
+    effectState.manual[item.id] = true;
+    assert.equal(ctx.explorationStoryLink(card, item, effectState), null);
+  }
+
+  cycle = 'c2';
+  const assassination = ctx.window.ATO_EXPLORATION_CARD_RESOURCES.cards['c2:13634'];
+  const context = { stats: {}, cycleId: cycle, conditionRules };
+  const [assassinationReminder] = rules.combineManualReminders(
+    assassination, rules.describe(assassination, context, resourceRules), context,
+  );
+  assert.match(assassinationReminder.remainder, /Rude Awakening/i);
+  assert.equal(ctx.explorationStoryLink(assassination, assassinationReminder, {
+    manual: {}, skipped: {}, applied: {}, choices: {},
+  }), null);
+  assert.match(fn(html, 'createExplorationEffectList'), /controls\.appendChild\(storyLink\)/);
+});

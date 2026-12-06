@@ -402,9 +402,10 @@ test('a lost loadout save response is recovered from the record without writing 
 
 function catalogContext() {
   const production = require('../technology/ato_gear_production.json');
-  return context(['normalizeGearId', 'getGearName', 'getTechDisplayName', 'gearPart', 'gearPartMatchesFilter', 'productionRecordCycle', 'arsenalCatalog', 'arsenalItemMatchesFilters'], {
+  return context(['normalizeGearId', 'gearCardTranslation', 'gearCardSearchNames', 'getGearName', 'getTechDisplayName', 'gearPart', 'gearPartMatchesFilter', 'productionRecordCycle', 'arsenalCatalog', 'arsenalItemMatchesFilters'], {
     window: { ATO_GEAR_INVENTORY: inventory }, gearProductionData: production,
     gearCardDetails: require('../technology/gear_card_images.json').cards,
+    gearCardTranslations: {},
     gearPartLabels: require('../technology/gear_part_labels.json').labels,
     treeLanguage: 'zh', TITAN_NAMES_ZH: { tt_earthshaker: '撼地者' },
     PRODUCTION_CYCLE_TO_RECORD_CYCLE: { CYCLE_01: 'c1', CYCLE_02: 'c2', CYCLE_03: 'c3', CYCLE_04: 'c4', CYCLE_05: 'c5' },
@@ -412,6 +413,66 @@ function catalogContext() {
     arsenalPartFilter: '', arsenalCycleFilter: '',
   });
 }
+
+test('manufacture and arsenal card details keep the scan and show rule text when the scan is missing', () => {
+  const dialogs = [];
+  const c = catalogContext();
+  Object.assign(c, {
+    gearCardImages: { DJ2229: 'images/gear_cards/dj2229.jpg' },
+    gearCardTranslations: { DJ2229: {
+      printedId: 'DJ2230',
+      title: { en: 'Sample Sword', zh: '测试之剑' },
+      traits: { en: 'Sword', zh: '剑' },
+      rules: { en: 'Test rule\nValue < 2', zh: '测试规则\n数值 < 2' },
+      reverse: { title: { en: 'Other Sword', zh: '另一把剑' }, rules: { en: 'Other rule', zh: '背面规则' } },
+    } },
+    document: {
+      documentElement: { dataset: { atoLanguage: 'fan' } },
+      body: { appendChild: dialog => dialogs.push(dialog) },
+      createElement: () => ({ setAttribute: noop, addEventListener: noop, querySelector: noop, showModal: noop }),
+    },
+    campaignSession: { changed: true }, pendingGearAscension: () => false,
+  });
+  context(['esc', 'gearImageSrc', 'gearCardTextLanguage', 'gearCardTextHtml', 'gearDetailHeaderHtml', 'gearDetailCardHtml',
+    'openGearDetailDialog', 'showGearImageModal', 'showArsenalGearDetails', 'arsenalCoreBadge'], c);
+  const item = c.arsenalCatalog().find(row => row.gearId === 'DJ2229');
+  assert.equal(item.name, '测试之剑');
+  assert.equal(c.arsenalItemMatchesFilters(item, 'other sword'), true);
+  assert.equal(c.arsenalItemMatchesFilters(item, 'eclipse sword'), true);
+  assert.equal(c.arsenalItemMatchesFilters(item, 'dj2230'), true);
+  assert.equal(c.arsenalCatalog().some(row => row.gearId === 'DJ2230'), false);
+  c.showGearImageModal(item.baseGearId);
+  c.showArsenalGearDetails({ ...item, originCycle: 'c5' }, false);
+  for (const dialog of dialogs) {
+    assert.match(dialog.innerHTML, /<h3[^>]*>测试之剑<\/h3>/);
+    assert.doesNotMatch(dialog.innerHTML, /gear-card-text|gear-face-notice/);
+    assert.match(dialog.innerHTML, /<header>[\s\S]*?<form method="dialog">[^]*?data-gear-face-language[^]*?data-gear-face-flip[^]*?type="submit" autofocus>关闭<\/button>\s*<\/form>\s*<\/header>/);
+    assert.match(dialog.innerHTML, /images\/gear_cards\/dj2229\.jpg/);
+  }
+  c.document.documentElement.dataset.atoLanguage = 'en';
+  c.showGearImageModal('DJ2229');
+  assert.match(dialogs.at(-1).innerHTML, /<h3[^>]*>Sample Sword<\/h3>/);
+  assert.doesNotMatch(dialogs.at(-1).innerHTML, /gear-card-text/);
+  c.showGearImageModal('AJ0160');
+  assert.doesNotMatch(dialogs.at(-1).innerHTML, /gear-card-text/);
+  delete c.gearCardImages.DJ2229;
+  c.showArsenalGearDetails({ ...item, originCycle: 'c5' }, false);
+  assert.match(dialogs.at(-1).innerHTML, /arsenal-card-fallback"\s*>DJ2229<\/span>/);
+  assert.match(dialogs.at(-1).innerHTML, /测试规则/);
+  assert.match(dialogs.at(-1).innerHTML, /<summary[^>]*>中文译文<\/summary>/);
+  const cards = require('../technology/gear_card_translations.json').cards;
+  for (const id of ['DJ9991', 'DJ9992', 'EJ9978', 'EJ9979', 'EJ9980', 'EJ9981']) {
+    c.gearCardTranslations[id] = cards[id];
+    const reference = c.gearCardTextHtml(id, 'zh');
+    assert.match(reference, /待核原卡/);
+    assert.match(reference, /英文规则参考/);
+    assert.doesNotMatch(reference, /英文原文/);
+    assert.ok(reference.includes(cards[id].reference.url));
+    assert.match(c.gearDetailCardHtml(id, cards[id].title.zh), /gear-card-reference-id/);
+  }
+  assert.match(c.gearCardTextHtml('DJ9991', 'zh'), /命运9\+，横置本卡/);
+  assert.match(c.gearCardTextHtml('DJ9992', 'zh'), /\+2命运.*回溯.*宙锚/);
+});
 
 test('catalog includes every manufacture recipe, deduplicates variants and retains zero stock', () => {
   const c = catalogContext();
@@ -440,6 +501,74 @@ test('manual entry includes the complete gear dictionary, including equipment wi
   assert.equal(c.arsenalItemMatchesFilters(loot, 'aj0257'), true);
   c.arsenalCycleFilter = 'c2';
   assert.equal(c.arsenalItemMatchesFilters(loot, ''), false);
+});
+
+test('every indexed C4/C5 gear scan has bilingual rules and traits for the displayed face', () => {
+  const { images } = require('../technology/gear_card_images.json');
+  const { gearCycles } = require('../technology/ato_gear_production.json');
+  const { version, cards } = require('../technology/gear_card_translations.json');
+  const expected = Object.keys(images).filter(id => /^[DE]J/.test(id) || ['c4', 'c5'].includes(gearCycles[id]));
+  assert.equal(version, 1);
+  for (const id of expected) {
+    const card = cards[id];
+    assert.ok(card, id);
+    assert.match(card.printedId || id, /^[DEZ]J\d{4}$/, id);
+    for (const face of [card, ...(card.reverse ? [card.reverse] : [])]) {
+      for (const field of ['title', 'rules', 'traits']) {
+        assert.match(face[field]?.en || '', /[A-Za-z]/, `${id} ${field} en`);
+        assert.match(face[field]?.zh || '', /\p{Script=Han}/u, `${id} ${field} zh`);
+      }
+    }
+  }
+  assert.match(cards.DJ2225.reverse.rules.en, /Restricted \(Cryptex\)/);
+  assert.match(cards.DJ2298.reverse.rules.zh, /反击攻击/);
+  assert.match(cards.DJ2364.reverse.rules.en, /Black 3/);
+  assert.match(cards.DJ2386.reverse.rules.zh, /精制/);
+});
+
+test('gear overlay positions cover all translated scans and leave the English title and traits unpainted', () => {
+  const { cards: imageCards } = require('../technology/gear_card_images.json');
+  const { cards: translations } = require('../technology/gear_card_translations.json');
+  const { version, cards: layouts } = require('../technology/gear_card_layouts.json');
+  assert.equal(version, 1);
+  const expected = Object.keys(translations).filter(id => imageCards[id] && translations[id].rules);
+  assert.deepEqual(Object.keys(layouts).sort(), expected.sort());
+  assert.match(translations.DJ2233.rules.zh, /\[\[danger\|[^\]]+~6\+\]\].*\[\[charge\|.*\[\[fate\|.*\[\[exhaust\|/);
+  assert.match(translations.DJ2245.rules.zh, /\[\[fate,fate,fate\|/);
+  assert.deepEqual(layouts.DJ2364.front.ruleChunks, [[1, 3], [1, 1], [1, 3], [1, 2]]);
+  const [firstBlock, secondBlock] = layouts.ZJ2572.front.ruleAnchors.body.slice(3, 5).map(section => section[0]);
+  assert.ok(firstBlock[2] < secondBlock[0]);
+  assert.equal(firstBlock[1], secondBlock[1]);
+  for (const [side, layout] of Object.entries(layouts.DJ2364)) {
+    const rules = (side === 'front' ? translations.DJ2364 : translations.DJ2364.reverse).rules.en;
+    assert.match(rules, /\[Rage 7\+\].*\+3 \[Rage\]/);
+    const [threshold, gain] = layout.iconGuards.gates[0].rects;
+    assert.ok(threshold[0] < 40 && threshold[2] < 150);
+    assert.ok(gain[0] > 380 && gain[2] > 435);
+  }
+  for (const [id, faces] of Object.entries(layouts)) {
+    assert.ok(faces.front, id);
+    assert.equal(Boolean(faces.back), Boolean(imageCards[id].back), id);
+    assert.equal(Boolean(faces.back), Boolean(translations[id].reverse), id);
+    for (const face of Object.values(faces)) {
+      const [width, height] = face.size;
+      const valid = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= width
+        && bottom <= height && right > left && bottom > top;
+      assert.ok(valid(face.title), id);
+      assert.equal(face.traits, undefined, id);
+      for (const [left, centerY, right] of Object.values(face.ruleAnchors).flat(2)) {
+        assert.ok(left >= 0 && right > left && right <= width && centerY > 0 && centerY < height, `${id} baseline`);
+      }
+      for (const section of Object.values(face.iconGuards || {}).flat()) {
+        for (const rect of section?.rects || []) assert.ok(valid(rect), `${id} icon: ${rect}`);
+      }
+      for (const box of [...face.body, ...face.gates, ...(face.gateCaps || [])]) {
+        assert.ok(valid(box), `${id}: ${box}`);
+        const [left, top, right, bottom] = face.title;
+        assert.ok(box[2] <= left || box[0] >= right || box[3] <= top || box[1] >= bottom, `${id}: ${box}`);
+      }
+    }
+  }
 });
 
 test('all campaign-eligible Theatre gear uses the same card image in the arsenal', () => {
@@ -515,7 +644,7 @@ test('category and cycle filters combine with Chinese, English and ID searches',
 test('the arsenal opens a draft from the active profile and renders retained gear and available stock', () => {
   const c = catalogContext();
   context(['arsenalItemIsAvailable', 'arsenalEntryOptions', 'arsenalMessageHtml', 'arsenalThumbnailHtml', 'arsenalGearNames', 'arsenalLoadoutDraft', 'arsenalLoadoutCards',
-    'renderArsenalLoadout', 'arsenalItemHtml', 'bindArsenalLoadout', 'renderArsenalPage'], c);
+    'hasSavedArsenalLoadout', 'savedArsenalLoadoutImage', 'renderArsenalLoadout', 'arsenalItemHtml', 'bindArsenalLoadout', 'renderArsenalPage'], c);
   c.window.ATO_ARSENAL_LOADOUT = loadout;
   const control = { addEventListener: noop };
   const panel = { querySelectorAll: () => [], querySelector: () => control };
@@ -528,7 +657,7 @@ test('the arsenal opens a draft from the active profile and renders retained gea
     arsenalOnlyAvailable: false, arsenalSelectedGear: '', arsenalAddQuantity: 1, arsenalMessage: '',
     arsenalEntryQuery: '', arsenalShowEntryNames: false,
     gearMutationInFlight: false, gearRecordLoadInFlight: false, gearRecordError: '', gearImageSrc: id => `cards/${id}.jpg`,
-    renderCycleButton: noop, requestGearRecordState: noop, esc: String,
+    renderCycleButton: noop, requestGearRecordState: noop, mountGearThumbnails: noop, esc: String,
   });
   c.gearRecordState = {
     titans: [{ id: 'dream', name: '梦行者', count: 2 }],
@@ -552,6 +681,7 @@ test('the arsenal opens a draft from the active profile and renders retained gea
   assert.equal((html.match(/data-loadout-titan=/g) || []).length, 4);
   assert.match(html, /<option value="dream"\s+selected>梦行者/);
   assert.match(html, /data-loadout-save\s+disabled/);
+  assert.equal([...html.matchAll(/data-loadout-export[^>]*>/g)].filter(match => match[0].includes('disabled')).length, 3);
   assert.match(html, /data-loadout-remove="AJ0163"/);
   assert.match(html, /aria-label="手数 1" title="手数 1"><svg viewBox="10 34 78 78"[^>]*><image href="cards\/AJ0163.jpg"[^]*?<\/svg><b>×1<\/b>/);
   assert.doesNotMatch(html, /arsenal-loadout-card-name/);
@@ -702,7 +832,7 @@ test('manufacture grouping uses hand-count categories and renders each recipe on
   Object.assign(c, {
     mainView: { classList: { remove: noop }, querySelectorAll: () => [] },
     gearOnlyCurrentCycle: false, gearOnlyCraftable: false, gearGroupByPart: true,
-    renderCycleButton: noop, requestGearRecordState: noop, applyGearSearch: noop,
+    renderCycleButton: noop, requestGearRecordState: noop, applyGearSearch: noop, mountGearThumbnails: noop,
     currentProductionCycle: () => 'CYCLE_01', esc: String,
     gearFilterBarHtml: () => '', gearResourceSidebarHtml: () => '',
     gearItemHtml: (_entry, gear) => `<span data-item="${gear.gearId}"></span>`,
@@ -743,4 +873,200 @@ test('gear production list shows the current cycle, later cycles and persistent 
 
   // 筛选开关必须说明它包含后续循环，否则玩家会以为后面的循环被藏了。
   assert.match(source, /只显示本循环及以后装备/);
+});
+
+function loadoutSkillLabels(labels, folder = '../hero/assets/') {
+  const ids = ['courage', 'wisdom', 'will', 'endurance', 'cunning', 'fury'];
+  return labels.map((label, index) => ({ label, icon: `${folder}skill_${ids[index]}.png` }));
+}
+
+test('PNG reads the matching hero, skill icons and notes and includes both saved equipment faces', () => {
+  const c = catalogContext();
+  context(['hasSavedArsenalLoadout', 'savedArsenalLoadoutImage'], c);
+  c.URL = URL;
+  c.document = { currentScript: { src: 'https://example.test/ato/hero/argonaut-portraits.js?v=1' } };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../hero/argonaut-portraits.js'), 'utf8'), c);
+  c.window.ATO_ARSENAL_LOADOUT = loadout;
+  c.window.ATO_HERO_SKILLS = require('../hero/hero-skills.js');
+  c.gearImageSrc = id => id === 'AJ0163' ? '' : `cards/${id}.jpg`;
+  const record = {
+    titans: [{ id: 'dream', name: '梦行者' }],
+    arsenalLoadouts: { slots: [{ titanId: 'dream', equipment: ['AJ0160@c2'], sides: [
+      { id: 'side', name: '备用', equipment: ['AJ0163', 'DJ2225@c5', 'ZJ3000'] },
+    ] }] },
+  };
+  const original = clone(record);
+  const draft = loadout.normalize(record.arsenalLoadouts);
+  draft.slots[0].equipment = ['AJ0163'];
+  const heroState = { activeHeroId: 'second', heroes: [
+    { id: 'first', argonaut: 'blank16', customName: '守夜人', notes: '第一行\n第二行',
+      baseSkills: { courage: 2, wisdom: 3, will: 4 }, mnemos: { c1: ['c1_00'] }, fatedMnemos: { count: ['fm_sowed'] } },
+    { id: 'second', argonaut: 'circe', skills: { fury: '2' }, abilities: '旧存档的笔记' },
+  ] };
+  const groups = [[{ front: 'cards/AJ0160.jpg', back: '', spread: false }], [
+    { front: 'cards/DJ2225.jpg', back: 'images/gear_cards/dj2225-back.jpg', spread: false },
+    { front: 'cards/ZJ3000.jpg', back: '', spread: true },
+  ]];
+  assert.deepEqual(clone(c.savedArsenalLoadoutImage(record, 0, heroState)), {
+    title: '守夜人',
+    hero: { src: 'https://example.test/ato/hero/assets/argonaut_16_blank.png', name: '守夜人',
+      skills: loadoutSkillLabels(['勇气 3', '智慧 2', '意志 4', '耐力 0', '狡黠 0', '力量 0']), notes: '第一行\n第二行' },
+    groups,
+  });
+  const savedSlot = record.arsenalLoadouts.slots[0];
+  const savedRecord = { arsenalLoadouts: { slots: [savedSlot], presets: [
+    { ...savedSlot, id: 'other-player', owner: 1, name: '别人的方案' },
+    { ...savedSlot, id: 'legacy', name: '旧方案' },
+    { ...savedSlot, id: 'guard', owner: 0, name: '守城方案' },
+    { ...savedSlot, id: 'raid', owner: 0, name: '突袭方案', sides: savedSlot.sides.map(side => ({ ...side, id: 'copied-side' })) },
+    { ...savedSlot, id: 'changed', owner: 0, name: '不同装备', equipment: ['AJ0163'] },
+  ] } };
+  assert.equal(c.savedArsenalLoadoutImage(savedRecord, 0, heroState).title, '守城方案');
+  assert.equal(c.savedArsenalLoadoutImage(savedRecord, 0, heroState, 'raid').title, '突袭方案');
+  assert.equal(c.savedArsenalLoadoutImage(savedRecord, 0, heroState, 'legacy').title, '旧方案');
+  assert.equal(c.savedArsenalLoadoutImage(savedRecord, 0, heroState, 'changed').title, '守城方案');
+  assert.equal(c.savedArsenalLoadoutImage(savedRecord, 0, heroState, 'other-player').title, '守城方案');
+  heroState.heroes.reverse();
+  assert.equal(c.savedArsenalLoadoutImage(record, 0, heroState).title, '喀耳刻卫');
+  assert.deepEqual(clone(c.savedArsenalLoadoutImage(record, 0, heroState).hero), {
+    src: 'https://example.test/ato/hero/assets/argonaut_02_circe.png', name: '喀耳刻卫',
+    skills: loadoutSkillLabels(['勇气 0', '智慧 0', '意志 0', '耐力 0', '狡黠 0', '力量 2']), notes: '旧存档的笔记',
+  });
+  assert.deepEqual(clone(c.savedArsenalLoadoutImage(record, 0)), { title: '1 号泰坦配装', hero: null, groups });
+  assert.equal(c.savedArsenalLoadoutImage(record, 1), null);
+  assert.deepEqual(record, original);
+});
+
+test('PNG includes true-size print density and preserves the full portrait, icons and paired positions', async () => {
+  const art = new Map(), text = new Map(), fills = [], crops = [], transforms = [];
+  const ctx = {
+    scale: (...values) => transforms.push(values), measureText: value => ({ width: value.length * 10 }),
+    fillText: (value, x, y) => text.set(value, [x, y]),
+    drawImage: (image, ...bounds) => {
+      if (bounds.length === 8) crops.push(bounds);
+      else art.set(new URL(image.src).pathname, bounds);
+    },
+    fillRect: (...bounds) => fills.push([ctx.fillStyle, ...bounds]),
+  };
+  const { crc32 } = require('node:zlib');
+  const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6lQAAAAASUVORK5CYII=', 'base64');
+  const originalDensity = Buffer.alloc(21);
+  originalDensity.writeUInt32BE(9);
+  originalDensity.write('pHYs', 4);
+  originalDensity.writeUInt32BE(3780, 8);
+  originalDensity.writeUInt32BE(3780, 12);
+  originalDensity[16] = 1;
+  originalDensity.writeUInt32BE(crc32(originalDensity.subarray(4, 17)), 17);
+  const original = new Blob([tinyPng.subarray(0, 33), originalDensity, tinyPng.subarray(33)], { type: 'image/png' });
+  const canvas = { getContext: () => ctx, toBlob: done => done(original) };
+  const link = { click: noop, remove: noop };
+  const baseURI = 'https://example.test/';
+  const c = vm.createContext({
+    window: {}, Blob, URL, location: new URL(baseURI), setTimeout: noop,
+    Image: class {
+      decode() {
+        const sizes = { '/portrait.png': [484, 604], '/front.jpg': [470, 740], '/back.jpg': [482, 745], '/spread.jpg': [964, 745] };
+        [this.naturalWidth, this.naturalHeight] = sizes[new URL(this.src).pathname] || [250, 250];
+      }
+    },
+    document: { baseURI, createElement: tag => tag === 'canvas' ? canvas : link, body: { append: noop } },
+  });
+  let printed;
+  c.URL = class extends URL { static createObjectURL(blob) { printed = blob; return 'blob:png'; } };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../technology/loadout-image.js'), 'utf8'), c);
+  await c.window.ATO_LOADOUT_IMAGE.download({
+    title: '配装', hero: { src: 'portrait.png', name: '英雄',
+      skills: loadoutSkillLabels(['勇气 3', '智慧 2', '意志 4', '耐力 0', '狡黠 0', '力量 0'], 'icons/'),
+      notes: '第一行\n第二行' },
+    groups: [[{ front: 'one.jpg' }, { front: 'two.jpg' }, { front: 'front.jpg', back: 'back.jpg' }],
+      [], [{ front: 'side.jpg', back: 'side-back.jpg' }, { front: 'spread.jpg', spread: true }],
+      [{ front: 'second-side.jpg' }]],
+  });
+  assert.equal(link.download, '配装.png');
+  assert.equal(printed.type, 'image/png');
+  const saved = Buffer.from(await printed.arrayBuffer());
+  const density = saved.readUInt32BE(41);
+  assert.equal(density, Math.round(350 / 0.0254));
+  assert.equal(saved.toString('ascii', 37, 41), 'pHYs');
+  assert.equal(saved.readUInt32BE(45), density);
+  assert.equal(saved[49], 1);
+  assert.equal(saved.readUInt32BE(50), crc32(saved.subarray(37, 50)));
+  assert.deepEqual(saved.subarray(54), tinyPng.subarray(33));
+  const [scaleX, scaleY] = transforms[0];
+  assert.equal(scaleX, scaleY);
+  assert.equal(canvas.width, Math.round(fills[0][3] * scaleX));
+  assert.equal(canvas.height, Math.round(fills[0][4] * scaleY));
+  const physicalSize = art.get('/front.jpg').slice(2).map(pixels => pixels * scaleX / density * 1000);
+  assert.deepEqual(physicalSize.map(mm => Number(mm.toFixed(6))), [41, 63]);
+  assert.equal(ctx.imageSmoothingQuality, 'high');
+  const [heroX, heroY, heroWidth, heroHeight] = art.get('/portrait.png');
+  assert.ok(Math.abs(heroWidth / heroHeight - 484 / 604) < 0.0001);
+  assert.ok(text.get('英雄')[1] > heroY + heroHeight);
+  assert.equal(text.get('英雄')[0], heroX + heroWidth / 2);
+  assert.ok(text.get('勇气 3')[1] > text.get('英雄')[1]);
+  assert.equal(text.get('耐力 0')[0], text.get('勇气 3')[0]);
+  assert.ok(text.get('耐力 0')[1] > text.get('勇气 3')[1]);
+  for (const { label, icon } of loadoutSkillLabels(['勇气 3', '智慧 2', '意志 4', '耐力 0', '狡黠 0', '力量 0'], '/icons/')) {
+    const [iconX, iconY, iconWidth, iconHeight] = art.get(icon);
+    assert.equal(text.get(label)[0], iconX + iconWidth + 3);
+    assert.equal(iconY, text.get(label)[1] - 4);
+    assert.equal(iconWidth, 21);
+    assert.equal(iconHeight, 21);
+    assert.ok(iconY + iconHeight < text.get('第一行')[1]);
+  }
+  assert.ok(text.get('力量 0')[1] < text.get('第一行')[1]);
+  assert.equal(text.get('第一行')[1], art.get('/back.jpg')[1] + 8);
+  assert.equal(text.get('第二行')[0], text.get('第一行')[0]);
+  assert.equal(art.get('/front.jpg')[0], art.get('/back.jpg')[0]);
+  assert.equal(art.get('/side.jpg')[0], art.get('/side-back.jpg')[0]);
+  assert.equal(art.get('/two.jpg')[1], art.get('/back.jpg')[1]);
+  assert.ok(art.get('/two.jpg')[0] > text.get('第一行')[0]);
+  for (const name of ['one', 'two', 'front', 'back', 'side', 'side-back']) {
+    assert.deepEqual(art.get(`/${name}.jpg`).slice(2), art.get('/front.jpg').slice(2));
+  }
+  assert.equal(crops.length, 2);
+  assert.deepEqual(crops[0].slice(0, 4), [0, 0, 482, 745]);
+  assert.deepEqual(crops[1].slice(0, 4), [482, 0, 482, 745]);
+  assert.equal(crops[0][4], crops[1][4]);
+  assert.ok(crops[0][5] < crops[1][5]);
+  assert.deepEqual(crops.map(crop => crop.slice(6)), [art.get('/front.jpg').slice(2), art.get('/front.jpg').slice(2)]);
+  assert.equal(fills.length, 3);
+  assert.deepEqual(fills[0].slice(0, 3), ['#fff', 0, 0]);
+  assert.equal(fills[1][1], (art.get('/front.jpg')[0] + 180 + art.get('/side.jpg')[0]) / 2 - 1);
+  assert.equal(fills[2][1], (crops[0][4] + 180 + art.get('/second-side.jpg')[0]) / 2 - 1);
+  assert.deepEqual(fills[1].slice(2), fills[2].slice(2));
+
+  await c.window.ATO_LOADOUT_IMAGE.download({ title: '反击/守城', groups: [Array.from({ length: 24 }, () => ({ front: 'front.jpg' }))] });
+  assert.equal(link.download, '反击_守城.png');
+  assert.equal(canvas.width, 4096);
+  const wideDensity = Buffer.from(await printed.arrayBuffer()).readUInt32BE(41);
+  assert.ok(wideDensity < density);
+  const wideSize = art.get('/front.jpg').slice(2).map(pixels => pixels * transforms.at(-1)[0] / wideDensity * 1000);
+  assert.deepEqual(wideSize.map(mm => Number(mm.toFixed(6))), [41, 63]);
+
+  c.document.baseURI = 'file:///android_asset/web/technology/index.html';
+  c.location = new URL(c.document.baseURI);
+  const nativeReads = [];
+  let nativeSaved;
+  c.window.btoa = btoa;
+  c.window.ATOAndroid = {
+    readExportImageData(relative) {
+      nativeReads.push(relative);
+      return `data:image/png;base64,${tinyPng.toString('base64')}`;
+    },
+    exportLoadoutPng(filename, base64) {
+      nativeSaved = { filename, bytes: Buffer.from(base64, 'base64') };
+      c.window.ATOAndroidExportResult({ ok: true });
+    },
+  };
+  const nativeLoadout = { title: '反击/守城', groups: [[{ front: 'images/front.jpg' }]] };
+  await c.window.ATO_LOADOUT_IMAGE.download(nativeLoadout);
+  assert.deepEqual(nativeReads, ['technology/images/front.jpg']);
+  assert.equal(nativeSaved.filename, '反击_守城.png');
+  assert.equal(nativeSaved.bytes.toString('ascii', 37, 41), 'pHYs');
+  assert.equal(nativeSaved.bytes.readUInt32BE(41), density);
+  assert.equal(c.window.ATOAndroidExportResult, undefined);
+  c.window.ATOAndroid.exportLoadoutPng = () => c.window.ATOAndroidExportResult({ ok: false, error: '已取消导出' });
+  await assert.rejects(c.window.ATO_LOADOUT_IMAGE.download(nativeLoadout), /已取消导出/);
+  assert.equal(c.window.ATOAndroidExportResult, undefined);
 });

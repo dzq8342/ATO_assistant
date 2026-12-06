@@ -37,6 +37,16 @@ public final class ExportFileHarness {
     json.writeTo(saved);
     check("application/json".equals(json.mimeType), "Existing JSON picker MIME type regressed");
     check("{\"name\":\"阿尔戈号\"}".equals(saved.toString(StandardCharsets.UTF_8)), "Existing UTF-8 JSON export regressed");
+    String pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6lQAAAAASUVORK5CYII=";
+    LocalExportFile png = LocalExportFile.loadoutPng("守城.png", pngBase64);
+    saved.reset();
+    png.writeTo(saved);
+    check("image/png".equals(png.mimeType) && "守城.png".equals(png.filename), "PNG picker metadata changed");
+    check(Arrays.equals(java.util.Base64.getDecoder().decode(pngBase64), saved.toByteArray()), "PNG bytes changed during Android export");
+    try {
+      LocalExportFile.loadoutPng("bad.png", "bm90IGEgcG5n");
+      throw new AssertionError("Invalid PNG accepted");
+    } catch (IllegalArgumentException expected) { checks++; }
     for (String raw : new String[]{null, "", "!invalid", "bm90IGEgemlw"}) {
       try {
         LocalExportFile.briefingZip("bad.zip", raw);
