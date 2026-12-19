@@ -80,12 +80,16 @@ final class DailyBackupArchive {
     try { return Math.max(0, Long.parseLong(value)); } catch (NumberFormatException ignored) { return 0; }
   }
 
-  static int compareSources(Source left, Source right) throws JSONException {
-    if (right == null) return 1;
-    long a = left.metadata == null ? timestamp(left.key) : left.metadata.getLong("timestamp");
-    long b = right.metadata == null ? timestamp(right.key) : right.metadata.getLong("timestamp");
-    int order = Long.compare(a, b);
-    return order != 0 ? order : left.key.compareTo(right.key);
+  static String origin(Source source) {
+    return source.metadata == null ? "local" : source.metadata.optString("origin", "legacy");
+  }
+
+  static long originalTime(Source source) throws JSONException {
+    return source.metadata == null ? timestamp(source.key) : source.metadata.getLong("timestamp");
+  }
+
+  private static String newOrigin() {
+    return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
   }
 
   static JSONObject exportZip(Map<String, Source> sources, String prefix, JSONArray cycles, OutputStream destination) throws Exception {
@@ -97,6 +101,9 @@ final class DailyBackupArchive {
       cycleIndex.put(dayKey(cycle.getString("profileId"), cycle.getString("cycleId"), ""), cycle);
     }
     long expanded = 0;
+    Map<String, String> origins = new HashMap<>();
+    origins.put("local", newOrigin());
+    origins.put("legacy", newOrigin());
     try (ZipOutputStream zip = new ZipOutputStream(new LimitedOutput(destination, MAX_ZIP))) {
       int index = 0;
       for (Source source : sources.values()) {
@@ -112,7 +119,8 @@ final class DailyBackupArchive {
         String expected = prefix + dayKey(info.getString("profileId"), info.getString("cycleId"), info.getString("day")) + "::";
         if (!source.key.startsWith(expected)) throw new IOException("每日备份的索引与内容不一致，导出已停止。");
         String name = String.format(Locale.ROOT, "backups/%08d.json", ++index);
-        long stamp = source.metadata == null ? timestamp(source.key) : source.metadata.getLong("timestamp");
+        long stamp = originalTime(source);
+        String origin = origin(source);
         if (stamp > 253402300799000L) throw new IOException("每日备份的时间超出支持范围。");
         ZipEntry item = new ZipEntry(name); item.setTime(stamp);
         zip.putNextEntry(item);
@@ -125,7 +133,7 @@ final class DailyBackupArchive {
         zip.closeEntry();
         entries.put(new JSONObject().put("file", name).put("profileId", info.getString("profileId"))
           .put("cycleId", info.getString("cycleId")).put("day", info.getString("day"))
-          .put("sha256", hex(digest.digest())).put("timestamp", stamp));
+          .put("sha256", hex(digest.digest())).put("timestamp", stamp).put("origin", origins.getOrDefault(origin, origin)));
       }
       SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
       format.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -190,11 +198,15 @@ final class DailyBackupArchive {
       JSONArray entries = manifest.getJSONArray("entries");
       if (entries.length() > MAX_ENTRIES || names.size() != entries.length() + 1) throw new IOException("压缩包清单与文件数量不一致。");
       Set<String> declared = new HashSet<>();
+      String legacyOrigin = newOrigin();
       validateCycles(manifest.getJSONArray("cycles"));
       // Recover selectors from verified saves when another platform omitted them.
       Map<String, JSONObject> cycleIndex = new LinkedHashMap<>();
       for (int i = 0; i < entries.length(); i++) {
         JSONObject entry = entries.getJSONObject(i);
+        String origin = entry.has("origin") ? requiredString(entry, "origin") : legacyOrigin;
+        if (!origin.matches("[0-9a-f]{16}")) throw new IOException("备份来源标识无效。");
+        entry.put("origin", origin);
         String name = requiredString(entry, "file");
         String expectedHash = requiredString(entry, "sha256");
         if (!name.matches(ENTRY_PATTERN) || !expectedHash.matches("[0-9a-f]{64}") || !declared.add(name) || !names.contains(name))

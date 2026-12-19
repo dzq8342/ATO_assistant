@@ -705,7 +705,7 @@ final class LocalCampaignApi {
     JSONObject revisions = campaign.getJSONObject("sectionRevisions");
     Object accountValue = payload.opt("expectedAccountId");
     String expectedAccountId = accountValue instanceof String ? ((String) accountValue).trim() : "";
-    if (!expectedAccountId.isEmpty() && !expectedAccountId.equals(currentUser)) {
+    if (!expectedAccountId.equals(currentUser)) {
       JSONObject mismatch = error("This page was loaded for another account. Reload it before importing.");
       put(mismatch, "code", "ACCOUNT_MISMATCH");
       throw new ApiException(409, mismatch);
@@ -808,30 +808,17 @@ final class LocalCampaignApi {
     }
     String targetDay = prefix + Uri.encode(payload.getString("day"));
     String backupPrefix = campaignKey() + "::daily::" + targetDay + "::";
-    JSONObject restored = null;
-    int latestRevision = -1;
-    DailyBackupArchive.Source latestSource = null;
-    for (Map.Entry<String, DailyBackupArchive.Source> archive : dailyArchiveSources().entrySet()) {
-      String key = archive.getKey();
-      if (!key.startsWith(backupPrefix)) continue;
-      try {
-        JSONObject candidate = normalizeCampaign(new JSONObject(archive.getValue().read()));
-        if (!targetDay.equals(gameDayKey(candidate))) continue;
-        int revision = candidate.getJSONObject("sectionRevisions").optInt("dashboard", 0);
-        if (restored == null || revision > latestRevision || (revision == latestRevision && DailyBackupArchive.compareSources(archive.getValue(), latestSource) > 0)) {
-          restored = candidate;
-          latestRevision = revision;
-          latestSource = archive.getValue();
-        }
-      } catch (JSONException ignored) {
-        // An incomplete archive must not prevent trying other backups of this day.
-      }
+    java.util.ArrayList<DailyBackupArchive.Source> backups = new java.util.ArrayList<>();
+    for (DailyBackupArchive.Source source : dailyArchiveSources().values()) {
+      if (source.key.startsWith(backupPrefix)) backups.add(source);
     }
+    JSONObject restored = latestDailyBackup(backups, targetDay, null, null);
     if (restored == null) {
       JSONObject failure = error("没有找到前一天（Day " + payload.getString("day") + "）的可用备份。");
       failure.put("code", "BACKUP_NOT_FOUND");
       throw new ApiException(404, failure);
     }
+    restored = normalizeCampaign(restored);
     // Theatre wins and rewards carry across campaign days and playthroughs.
     restored.getJSONObject("sections").put("theatre", campaign.getJSONObject("sections").get("theatre"));
     for (String section : SECTIONS) {
@@ -922,9 +909,48 @@ final class LocalCampaignApi {
     return response;
   }
 
-  // Android has no PHP runtime. Return the daily archives to the pure JS briefing
-  // builder, using the same revision/key ordering as restorePreviousDay. Reading
-  // a briefing must never save, normalize on disk, or create a backup.
+  // Revisions are comparable within one device. Across devices, use original
+  // backup time so an imported high revision cannot outrank newer local play.
+  private JSONObject latestDailyBackup(java.util.List<DailyBackupArchive.Source> sources,
+      String dayKey, String profileId, String cycleId) throws Exception {
+    Map<String, java.util.ArrayList<DailyBackupArchive.Source>> groups = new TreeMap<>();
+    for (DailyBackupArchive.Source source : sources) {
+      groups.computeIfAbsent(DailyBackupArchive.origin(source), key -> new java.util.ArrayList<>()).add(source);
+    }
+    JSONObject latest = null;
+    long latestTime = -1;
+    for (Map.Entry<String, java.util.ArrayList<DailyBackupArchive.Source>> group : groups.entrySet()) {
+      JSONObject best = null;
+      int bestRevision = -1;
+      long bestTime = -1;
+      String bestKey = "";
+      for (DailyBackupArchive.Source source : group.getValue()) {
+        try {
+          JSONObject candidate = new JSONObject(source.read());
+          if (!dayKey.equals(gameDayKey(candidate))) continue;
+          JSONObject revisions = candidate.optJSONObject("sectionRevisions");
+          int revision = revisions == null ? 0 : revisions.optInt("dashboard", 0);
+          long time = DailyBackupArchive.originalTime(source);
+          if (best != null && (revision < bestRevision || (revision == bestRevision
+              && (time < bestTime || (time == bestTime && source.key.compareTo(bestKey) <= 0))))) continue;
+          // Briefing only retains the projection while scanning large campaign saves.
+          best = profileId == null ? candidate : briefingSnapshot(candidate, profileId, cycleId);
+          bestRevision = revision;
+          bestTime = time;
+          bestKey = source.key;
+        } catch (JSONException ignored) {
+          // A malformed revision cannot hide another valid backup.
+        }
+      }
+      if (best != null && (bestTime > latestTime || (bestTime == latestTime && "local".equals(group.getKey())))) {
+        latest = best;
+        latestTime = bestTime;
+      }
+    }
+    return latest;
+  }
+
+  // Reading a briefing must never save or create a backup.
   private JSONObject briefingSource(Uri uri) throws Exception {
     // Extract selector metadata before opening any historical archive. In
     // particular, do not retain today's complete campaign beside every day.
@@ -945,7 +971,7 @@ final class LocalCampaignApi {
       if (cycles.optJSONObject(cycleId) == null) cycleId = cycles.keys().hasNext() ? cycles.keys().next() : "c1";
     }
     String prefix = campaignKey() + "::daily::" + Uri.encode(profileId) + "::" + Uri.encode(cycleId) + "::";
-    Map<String, java.util.ArrayList<String>> days = new TreeMap<>();
+    Map<String, java.util.ArrayList<DailyBackupArchive.Source>> days = new TreeMap<>();
     Map<String, DailyBackupArchive.Source> sources = dailyArchiveSources();
     for (Map.Entry<String, DailyBackupArchive.Source> entry : sources.entrySet()) {
       String key = entry.getKey();
@@ -953,9 +979,7 @@ final class LocalCampaignApi {
       int separator = key.indexOf("::", prefix.length());
       if (separator < 0) continue;
       String dayKey = key.substring(0, separator);
-      java.util.ArrayList<String> keys = days.get(dayKey);
-      if (keys == null) { keys = new java.util.ArrayList<>(); days.put(dayKey, keys); }
-      keys.add(key);
+      days.computeIfAbsent(dayKey, day -> new java.util.ArrayList<>()).add(entry.getValue());
     }
     String cursorValue = uri.getQueryParameter("cursor");
     int cursor = 0;
@@ -970,29 +994,11 @@ final class LocalCampaignApi {
     }
     JSONArray snapshots = new JSONArray();
     int index = 0, end = cursor + BRIEFING_PAGE_DAYS;
-    for (Map.Entry<String, java.util.ArrayList<String>> day : days.entrySet()) {
+    String dailyPrefix = campaignKey() + "::daily::";
+    for (Map.Entry<String, java.util.ArrayList<DailyBackupArchive.Source>> day : days.entrySet()) {
       if (index++ < cursor) continue;
       if (index > end) break;
-      JSONObject latest = null;
-      int latestRevision = -1;
-      DailyBackupArchive.Source latestSource = null;
-      for (String key : day.getValue()) {
-        try {
-          JSONObject candidate = new JSONObject(sources.get(key).read());
-          if (!(campaignKey() + "::daily::" + gameDayKey(candidate)).equals(day.getKey())) continue;
-          int revision = candidate.optJSONObject("sectionRevisions") == null ? 0
-            : candidate.getJSONObject("sectionRevisions").optInt("dashboard", 0);
-          if (latest != null && (revision < latestRevision || (revision == latestRevision && DailyBackupArchive.compareSources(sources.get(key), latestSource) <= 0))) continue;
-          // Only the projection survives this iteration. Retaining each full
-          // candidate used to multiply the whole campaign by its day count.
-          JSONObject slim = briefingSnapshot(candidate, profileId, cycleId);
-          latest = slim;
-          latestRevision = revision;
-          latestSource = sources.get(key);
-        } catch (JSONException ignored) {
-          // A malformed/incomplete revision cannot hide another valid archive.
-        }
-      }
+      JSONObject latest = latestDailyBackup(day.getValue(), day.getKey().substring(dailyPrefix.length()), profileId, cycleId);
       if (latest != null) snapshots.put(latest);
     }
     int next = Math.min(end, days.size());

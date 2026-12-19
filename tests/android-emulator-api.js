@@ -70,7 +70,7 @@
   });
   await test('冲突导入与非法输入不会覆盖存档', () => {
     const before = JSON.stringify(campaign());
-    check(call('?action=import-sections', 'POST', { sections: { map: {} }, expectedRevisions: { map: 0 } }, 409).code === 'SAVE_CONFLICT', 'conflict code');
+    check(call('?action=import-sections', 'POST', { sections: { map: {} }, expectedAccountId: account, expectedRevisions: { map: 0 } }, 409).code === 'SAVE_CONFLICT', 'conflict code');
     check(call('?action=import-sections', 'POST', { sections: { map: {} }, expectedAccountId: 'another' }, 409).code === 'ACCOUNT_MISMATCH', 'account mismatch');
     call('?action=import-sections', 'POST', { sections: { map: {}, unknown: {} } }, 400);
     call('?action=import-sections', 'POST', 'invalid-json', 400);

@@ -127,6 +127,7 @@ public final class CampaignImportHarness {
         "Imported campaign did not survive API recreation");
 
     JSONObject partial = new JSONObject().put("sections", new JSONObject("{\"dashboard\":{\"new\":true},\"heroes\":null}"))
+        .put("expectedAccountId", "local")
         .put("expectedRevisions", new JSONObject("{\"dashboard\":1,\"heroes\":99}"));
     JSONObject conflict = rejected("POST", partial.toString(), 409);
     check("SAVE_CONFLICT".equals(conflict.getString("code")), "Missing conflict code");
@@ -135,6 +136,9 @@ public final class CampaignImportHarness {
     payload.put("expectedAccountId", "other");
     check("ACCOUNT_MISMATCH".equals(rejected("POST", payload.toString(), 409).getString("code")),
         "Missing account mismatch code");
+    partial.remove("expectedAccountId");
+    check("ACCOUNT_MISMATCH".equals(rejected("POST", partial.toString(), 409).getString("code")),
+        "Import without an account must fail even when its revisions are stale");
 
     for (String raw : new String[]{
         "not-json", "[]", "{}", "{\"sections\":{}}", "{\"sections\":[]}",
@@ -153,6 +157,7 @@ public final class CampaignImportHarness {
     JSONObject subset = new JSONObject("{\"map\":{\"legacy\":true},\"record\":null}");
     String previousRaw = context.store.getString("campaign::local", "");
     payload = new JSONObject().put("sections", subset)
+        .put("expectedAccountId", "local")
         .put("expectedRevisions", new JSONObject("{\"map\":\"1\",\"record\":1}"));
     commits = context.store.commits;
     request("?action=import-sections", "POST", payload.toString(), 200);
@@ -170,7 +175,7 @@ public final class CampaignImportHarness {
     // Batch writes use the same profile bucket migration as ordinary writes.
     request("?section=heroes", "POST", "{\"state\":{\"accounts\":{\"old\":{\"name\":\"keep\"}}}}", 200);
     request("?action=import-sections", "POST",
-        "{\"sections\":{\"heroes\":{\"name\":\"new\"},\"map\":{\"new\":true}},\"userId\":\"ship\"}", 200);
+        "{\"sections\":{\"heroes\":{\"name\":\"new\"},\"map\":{\"new\":true}},\"userId\":\"ship\",\"expectedAccountId\":\"local\"}", 200);
     after = campaign();
     JSONObject heroes = after.getJSONObject("sections").getJSONObject("heroes");
     check(!heroes.has("accounts"), "Legacy accounts bucket was not migrated");
@@ -183,6 +188,7 @@ public final class CampaignImportHarness {
     // Two pages importing against the same revision: exactly one can succeed.
     int revision = campaign().getJSONObject("sectionRevisions").getInt("map");
     String racing = new JSONObject().put("sections", new JSONObject("{\"map\":{\"race\":true}}"))
+        .put("expectedAccountId", "local")
         .put("expectedRevisions", new JSONObject().put("map", revision)).toString();
     int[] statuses = new int[2];
     Thread[] threads = new Thread[2];

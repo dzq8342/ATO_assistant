@@ -67,8 +67,8 @@ public final class DailyBackupArchiveHarness {
 
   private static void run(File root) throws Exception {
     root.mkdirs();
-    check(DailyBackupArchive.compareSources(new DailyBackupArchive.Source("prefix::80-file", "", null, new JSONObject().put("timestamp", 80)),
-      new DailyBackupArchive.Source("prefix::9-original", "", null, null)) > 0, "Imported timestamp used lexicographic ordering");
+    check(DailyBackupArchive.originalTime(new DailyBackupArchive.Source("prefix::10-file", "", null, new JSONObject().put("timestamp", 80)))
+      > DailyBackupArchive.originalTime(new DailyBackupArchive.Source("prefix::9-original", "", null, null)), "Imported timestamp was not preserved");
     Context source = context(new File(root, "source")); LocalCampaignApi sourceApi = new LocalCampaignApi(source); login(sourceApi, "source");
     backup(source, "source", "中文::船", "c2", "T6/00", 1, 1700000000001L, "older");
     backup(source, "source", "中文::船", "c2", "T6/00", 2, 1700000000002L, "newer");
@@ -155,9 +155,14 @@ public final class DailyBackupArchiveHarness {
     current.getJSONObject("sections").put("theatre", theatre);
     current.getJSONObject("sectionRevisions").put("theatre", 3);
     destination.store.edit().putString("campaign::destination", current.toString()).commit();
+    check(briefing(destinationApi, "?profile=ship&cycle=c1").toString().contains("day eighty"),
+      "Briefing did not read the file-backed imported backup");
+    backup(destination, "destination", "ship", "c1", "80", 1, 1700000000005L, "day eighty replayed locally");
+    check(briefing(destinationApi, "?profile=ship&cycle=c1").toString().contains("day eighty replayed locally"),
+      "Older imported revision outranked newer local progress in briefing");
     JSONObject restored = request(destinationApi, "?action=restore-previous-day", new JSONObject().put("expectedAccountId", "destination")
       .put("profileId", "ship").put("cycleId", "c1").put("currentDay", "81").put("day", "80").put("expectedRevision", 20).toString());
-    check(restored.toString().contains("day eighty"), "Restore previous day did not read file-backed imported backup");
+    check(restored.toString().contains("day eighty replayed locally"), "Restore previous day did not choose the same local backup as briefing");
     JSONObject restoredCampaign = restored.getJSONObject("campaign");
     check(restoredCampaign.getJSONObject("sections").getJSONObject("theatre").similar(theatre)
       && restoredCampaign.getJSONObject("sectionRevisions").getInt("theatre") == 3, "Day rewind changed Theatre progress");
