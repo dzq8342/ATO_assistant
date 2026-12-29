@@ -58,6 +58,7 @@ test('hero events cover skills, memories, tags, notes, recruitment and retiremen
   assert.match(text(description('heroes', { heroes: [] }, { heroes: [hero] })), /添加 测试英雄/);
   assert.match(text(description('heroes', { heroes: [hero] }, { heroes: [], graveyard: [{ ...hero, retireReason: '牺牲' }] })), /墓园：添加 测试英雄（牺牲）/);
   assert.deepEqual(description('heroes', { heroes: [hero], activeHeroId: 'h1' }, { heroes: [{ ...hero, skillsExpanded: true }], activeHeroId: '' }), []);
+  assert.deepEqual(description('heroes', { heroes: [hero] }, { heroes: [{ ...hero, customPortrait: 'data:image/jpeg;base64,AAAA' }] }), []);
 });
 
 test('story records reading without recording body text or image/language toggles', () => {

@@ -950,6 +950,11 @@ test('PNG reads the matching hero, skill icons and notes and includes both saved
       skills: loadoutSkillLabels(['勇气 3', '智慧 2', '意志 4', '耐力 0', '狡黠 0', '力量 0']), notes: '第一行\n第二行' },
     groups,
   });
+  const custom = clone(heroState);
+  custom.heroes[0].customPortrait = 'data:image/jpeg;base64,/9j/2Q==';
+  assert.equal(c.savedArsenalLoadoutImage(record, 0, custom).hero.src, custom.heroes[0].customPortrait);
+  custom.heroes[0].customPortrait = 'https://example.test/external.jpg';
+  assert.match(c.savedArsenalLoadoutImage(record, 0, custom).hero.src, /argonaut_16_blank.png$/);
   const savedSlot = record.arsenalLoadouts.slots[0];
   const savedRecord = { arsenalLoadouts: { slots: [savedSlot], presets: [
     { ...savedSlot, id: 'other-player', owner: 1, name: '别人的方案' },
@@ -1081,6 +1086,13 @@ test('PNG includes true-size print density and preserves the full portrait, icon
   const wideSize = art.get('/front.jpg').slice(2).map(pixels => pixels * transforms.at(-1)[0] / wideDensity * 1000);
   assert.deepEqual(wideSize.map(mm => Number(mm.toFixed(6))), [41, 63]);
 
+  const customPortrait = 'data:image/jpeg;base64,AAAA';
+  const customHero = { src: customPortrait, name: '英雄', skills: [], notes: '' };
+  const portraitPath = new URL(customPortrait).pathname;
+  await c.window.ATO_LOADOUT_IMAGE.download({ title: '配装', hero: customHero, groups: [[]] });
+  assert.ok(art.has(portraitPath), 'Browser export should draw the embedded portrait');
+  art.delete(portraitPath);
+
   c.document.baseURI = 'file:///android_asset/web/technology/index.html';
   c.location = new URL(c.document.baseURI);
   const nativeReads = [];
@@ -1096,9 +1108,10 @@ test('PNG includes true-size print density and preserves the full portrait, icon
       c.window.ATOAndroidExportResult({ ok: true });
     },
   };
-  const nativeLoadout = { title: '反击/守城', groups: [[{ front: 'images/front.jpg' }]] };
+  const nativeLoadout = { title: '反击/守城', hero: customHero, groups: [[{ front: 'images/front.jpg' }]] };
   await c.window.ATO_LOADOUT_IMAGE.download(nativeLoadout);
   assert.deepEqual(nativeReads, ['technology/images/front.jpg']);
+  assert.ok(art.has(portraitPath), 'Android export should draw the embedded portrait');
   assert.equal(nativeSaved.filename, '反击_守城.png');
   assert.equal(nativeSaved.bytes.toString('ascii', 37, 41), 'pHYs');
   assert.equal(nativeSaved.bytes.readUInt32BE(41), density);

@@ -17,12 +17,14 @@
   const noteFont = `16px ${font}`;
   const noteLineHeight = 22;
 
-  async function loadArt(src) {
+  async function loadArt(src, isPortrait) {
     try {
       const url = new URL(src, document.baseURI);
       let imageUrl = url.href;
       const android = window.ATOAndroid;
-      if (android && url.protocol === 'file:') {
+      if (url.protocol === 'data:') {
+        if (!isPortrait || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(imageUrl)) return null;
+      } else if (android && url.protocol === 'file:') {
         const prefix = '/android_asset/web/';
         if (!url.pathname.startsWith(prefix)) return null;
         // Decode a data URL so imported card art does not taint the WebView canvas.
@@ -148,7 +150,7 @@
     const skillIcons = hero?.skills.map(skill => skill.icon) || [];
     const cardFaces = groups.flatMap(group => group.flatMap(card => [card.front, card.back]));
     const sources = new Set([hero?.src, ...skillIcons, ...cardFaces].filter(Boolean));
-    const images = new Map(await Promise.all([...sources].map(async src => [src, await loadArt(src)])));
+    const images = new Map(await Promise.all([...sources].map(async src => [src, await loadArt(src, src === hero?.src)])));
     const sections = groups.map(group => group.map(card => {
       const front = images.get(card.front);
       const back = images.get(card.back);

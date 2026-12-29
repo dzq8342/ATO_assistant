@@ -33,7 +33,7 @@
   };
   const ignored = new Set(["id", "cycle", "day", "location", "profileName", "activeHeroId", "currentCycle",
     "skillsExpanded", "retiredAt", "syncLog", "nemesisResourceHistory", "treeLanguage", "hideUnknownTech",
-    "hideTreeImage", "counterLocks", "matrixLocked", "createdAt", "updatedAt", "version", "draft"]);
+    "hideTreeImage", "counterLocks", "matrixLocked", "createdAt", "updatedAt", "version", "draft", "customPortrait"]);
   const cycles = new Set(["c1", "c2", "c3", "c4", "c5"]);
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
